@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { FeeStatusBadge } from "@/components/fee-status-badge";
 import { getEffectiveFeeStatus } from "@/lib/fee-status";
+import { PrintReceiptButton } from "@/components/forms/print-receipt-button";
 
 type FeePayment = {
   id: string;
@@ -12,23 +13,31 @@ type FeePayment = {
   dueDate: string;
   paidDate: string | null;
   status: string;
+  paymentMethod: string | null;
+  recordedByName: string | null;
 };
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function RecordPaymentRow({
+function PaymentRow({
   payment,
-  onDeleted,
+  studentName,
+  classLabel,
+  canManage,
 }: {
   payment: FeePayment;
-  onDeleted: (id: string) => void;
+  studentName: string;
+  classLabel: string;
+  canManage: boolean;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<"view" | "pay" | "edit">("view");
-  const [amountPaid, setAmountPaid] = useState(String(payment.amountPaid || payment.amountDue));
-  const [paymentMethod, setPaymentMethod] = useState("");
+  const [amountPaid, setAmountPaid] = useState(
+    String(payment.amountPaid || payment.amountDue)
+  );
+  const [paymentMethod, setPaymentMethod] = useState(payment.paymentMethod ?? "");
   const [editAmountDue, setEditAmountDue] = useState(String(payment.amountDue));
   const [editDueDate, setEditDueDate] = useState(payment.dueDate.slice(0, 10));
   const [loading, setLoading] = useState(false);
@@ -41,21 +50,21 @@ function RecordPaymentRow({
     amountPaid: payment.amountPaid,
   });
 
-  async function handleSavePayment(e: FormEvent) {
-    e.preventDefault();
+  async function send(body: Record<string, unknown>, failMessage: string) {
     setError(null);
     setLoading(true);
 
     const res = await fetch(`/api/fee-payments/${payment.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amountPaid, paymentMethod: paymentMethod || undefined }),
+      body: JSON.stringify(body),
     });
 
     setLoading(false);
 
     if (!res.ok) {
-      setError("Could not save the payment.");
+      const data = await res.json().catch(() => ({}));
+      setError(typeof data.error === "string" ? data.error : failMessage);
       return;
     }
 
@@ -63,30 +72,24 @@ function RecordPaymentRow({
     router.refresh();
   }
 
-  async function handleSaveEdit(e: FormEvent) {
+  function handleSavePayment(e: FormEvent) {
     e.preventDefault();
-    setError(null);
-    setLoading(true);
+    send(
+      { amountPaid, paymentMethod: paymentMethod || undefined },
+      "Could not save the payment."
+    );
+  }
 
-    const res = await fetch(`/api/fee-payments/${payment.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+  function handleSaveEdit(e: FormEvent) {
+    e.preventDefault();
+    send(
+      {
         amountDue: editAmountDue,
         dueDate: editDueDate,
         amountPaid: payment.amountPaid,
-      }),
-    });
-
-    setLoading(false);
-
-    if (!res.ok) {
-      setError("Could not save the changes.");
-      return;
-    }
-
-    setMode("view");
-    router.refresh();
+      },
+      "Could not save the changes."
+    );
   }
 
   async function handleDelete() {
@@ -105,7 +108,6 @@ function RecordPaymentRow({
       return;
     }
 
-    onDeleted(payment.id);
     router.refresh();
   }
 
@@ -114,11 +116,16 @@ function RecordPaymentRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-sm font-medium text-slate-900">
-            ₹{payment.amountDue} due {new Date(payment.dueDate).toLocaleDateString('en-GB')}
+            ₹{payment.amountDue} due{" "}
+            {new Date(payment.dueDate).toLocaleDateString("en-GB")}
           </p>
           <p className="text-xs text-slate-500">
             {payment.amountPaid > 0
-              ? `₹${payment.amountPaid} paid${payment.paidDate ? ` on ${new Date(payment.paidDate).toLocaleDateString('en-GB')}` : ""}`
+              ? `₹${payment.amountPaid} paid${
+                  payment.paidDate
+                    ? ` on ${new Date(payment.paidDate).toLocaleDateString("en-GB")}`
+                    : ""
+                }`
               : "No payment recorded yet"}
           </p>
         </div>
@@ -140,21 +147,40 @@ function RecordPaymentRow({
               {mode === "pay" ? "Cancel" : "Record payment"}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setMode((m) => (m === "edit" ? "view" : "edit"))}
-            className="text-xs font-medium text-slate-600 underline hover:text-slate-900"
-          >
-            {mode === "edit" ? "Cancel" : "Edit"}
-          </button>
-          <button
-            type="button"
-            onClick={handleDelete}
-            disabled={loading}
-            className="text-xs font-medium text-red-600 underline hover:text-red-800 disabled:opacity-60"
-          >
-            Delete
-          </button>
+          {payment.amountPaid > 0 && (
+            <PrintReceiptButton
+              data={{
+                receiptNo: `R-${payment.id.slice(-6).toUpperCase()}`,
+                studentName,
+                classLabel,
+                amountDue: payment.amountDue,
+                amountPaid: payment.amountPaid,
+                dueDate: payment.dueDate,
+                paidDate: payment.paidDate,
+                paymentMethod: payment.paymentMethod,
+                receivedBy: payment.recordedByName,
+              }}
+            />
+          )}
+          {canManage && (
+            <>
+              <button
+                type="button"
+                onClick={() => setMode((m) => (m === "edit" ? "view" : "edit"))}
+                className="text-xs font-medium text-slate-600 underline hover:text-slate-900"
+              >
+                {mode === "edit" ? "Cancel" : "Edit"}
+              </button>
+              <button
+                type="button"
+                onClick={handleDelete}
+                disabled={loading}
+                className="text-xs font-medium text-red-600 underline hover:text-red-800 disabled:opacity-60"
+              >
+                Delete
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -162,7 +188,7 @@ function RecordPaymentRow({
         <form onSubmit={handleSavePayment} className="mt-3 flex flex-wrap items-end gap-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">
-              Amount paid
+              Total paid so far (₹)
             </label>
             <input
               type="number"
@@ -178,7 +204,7 @@ function RecordPaymentRow({
               Method (optional)
             </label>
             <input
-              placeholder="e.g. Cash, Bank transfer"
+              placeholder="e.g. Cash, UPI"
               value={paymentMethod}
               onChange={(e) => setPaymentMethod(e.target.value)}
               className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500"
@@ -191,10 +217,14 @@ function RecordPaymentRow({
           >
             {loading ? "Saving..." : "Save"}
           </button>
+          <p className="w-full text-xs text-slate-400">
+            Enter the total received so far, including any earlier payment on
+            this due.
+          </p>
         </form>
       )}
 
-      {mode === "edit" && (
+      {mode === "edit" && canManage && (
         <form onSubmit={handleSaveEdit} className="mt-3 flex flex-wrap items-end gap-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -237,13 +267,18 @@ function RecordPaymentRow({
 
 export function StudentFeesSection({
   studentId,
-  initialPayments,
+  studentName,
+  classLabel,
+  canManage,
+  payments,
 }: {
   studentId: string;
-  initialPayments: FeePayment[];
+  studentName: string;
+  classLabel: string;
+  canManage: boolean;
+  payments: FeePayment[];
 }) {
   const router = useRouter();
-  const [payments, setPayments] = useState(initialPayments);
   const [amountDue, setAmountDue] = useState("");
   const [dueDate, setDueDate] = useState(todayIso());
   const [loading, setLoading] = useState(false);
@@ -260,7 +295,7 @@ export function StudentFeesSection({
       body: JSON.stringify({ amountDue, dueDate }),
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     setLoading(false);
 
     if (!res.ok) {
@@ -270,13 +305,8 @@ export function StudentFeesSection({
       return;
     }
 
-    setPayments((prev) => [data.feePayment, ...prev]);
     setAmountDue("");
     router.refresh();
-  }
-
-  function handleDeleted(id: string) {
-    setPayments((prev) => prev.filter((p) => p.id !== id));
   }
 
   return (
@@ -326,7 +356,13 @@ export function StudentFeesSection({
 
       <ul className="mt-4 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
         {payments.map((p) => (
-          <RecordPaymentRow key={p.id} payment={p} onDeleted={handleDeleted} />
+          <PaymentRow
+            key={p.id}
+            payment={p}
+            studentName={studentName}
+            classLabel={classLabel}
+            canManage={canManage}
+          />
         ))}
         {payments.length === 0 && (
           <li className="px-4 py-6 text-center text-sm text-slate-400">

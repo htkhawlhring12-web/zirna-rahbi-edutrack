@@ -1,62 +1,106 @@
 import { NextResponse } from "next/server";
 import { requireRole } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { createFeePaymentSchema } from "@/lib/validations/fee";
+import { recordFeePaymentSchema } from "@/lib/validations/fee";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-// GET /api/students/[id]/fee-payments -- list a student's fee payments.
-// Admin only here; parents get their child's fees through the
-// parent_student_links-scoped /my-child page, not this route.
-export async function GET(_request: Request, { params }: RouteParams) {
-  try {
-    await requireRole(["ADMIN"]);
-  } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
-  }
-
-  const { id: studentId } = await params;
-  const feePayments = await db.feePayment.findMany({
-    where: { studentId },
-    orderBy: { dueDate: "desc" },
-  });
-
-  return NextResponse.json({ feePayments });
-}
-
-// POST /api/students/[id]/fee-payments -- admin records a new fee due
-// (e.g. this month's tuition). Recording an actual payment against an
-// existing due is a separate action -- see
-// src/app/api/fee-payments/[id]/route.ts.
-export async function POST(request: Request, { params }: RouteParams) {
+// PATCH /api/fee-payments/[id] -- record a payment against an existing
+// due. amountPaid is the running TOTAL received so far (it replaces the
+// old value rather than adding to it).
+//
+// Admin: can also correct the amount due / due date, and can lower a
+// recorded payment. Assistant: can only record payments, and can only
+// increase the total -- so a recorded payment can't be quietly removed.
+export async function PATCH(request: Request, { params }: RouteParams) {
   let currentUser;
   try {
-    currentUser = await requireRole(["ADMIN"]);
+    currentUser = await requireRole(["ADMIN", "ASSISTANT"]);
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
+  const isAdmin = currentUser.role === "ADMIN";
 
-  const { id: studentId } = await params;
+  const { id } = await params;
+  const existing = await db.feePayment.findUnique({ where: { id } });
+  if (!existing) {
+    return NextResponse.json({ error: "Fee payment not found" }, { status: 404 });
+  }
+
   const body = await request.json();
-  const parsed = createFeePaymentSchema.safeParse(body);
+  const parsed = recordFeePaymentSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.flatten().fieldErrors },
       { status: 400 }
     );
   }
-  const { amountDue, dueDate, notes } = parsed.data;
+  const { amountPaid, paymentMethod, notes } = parsed.data;
 
-  const feePayment = await db.feePayment.create({
+  if (!isAdmin && amountPaid < Number(existing.amountPaid)) {
+    return NextResponse.json(
+      {
+        error:
+          "Enter the total paid so far (including earlier payments). Only an admin can reduce a recorded payment.",
+      },
+      { status: 403 }
+    );
+  }
+
+  // Corrections to the due itself are admin-only.
+  const amountDueRaw = body.amountDue;
+  const dueDateRaw = body.dueDate;
+  const amountDue =
+    isAdmin && amountDueRaw !== undefined && amountDueRaw !== null && amountDueRaw !== ""
+      ? Number(amountDueRaw)
+      : Number(existing.amountDue);
+  const dueDate = isAdmin && dueDateRaw ? new Date(dueDateRaw) : existing.dueDate;
+
+  const status = amountPaid >= amountDue ? "PAID" : amountPaid > 0 ? "PARTIAL" : "PENDING";
+
+  // Only move the paid date / "received by" when the payment amount
+  // actually changed, so editing a due date doesn't rewrite receipts.
+  const paymentChanged = amountPaid !== Number(existing.amountPaid);
+  const paidDate =
+    amountPaid > 0
+      ? paymentChanged
+        ? new Date()
+        : existing.paidDate ?? new Date()
+      : null;
+
+  const feePayment = await db.feePayment.update({
+    where: { id },
     data: {
-      studentId,
       amountDue,
-      dueDate: new Date(dueDate),
-      status: "PENDING",
-      recordedBy: currentUser.id,
-      notes: notes || null,
+      dueDate,
+      amountPaid,
+      status,
+      paidDate,
+      paymentMethod: paymentMethod || existing.paymentMethod,
+      notes: notes || existing.notes,
+      ...(paymentChanged ? { recordedBy: currentUser.id } : {}),
     },
   });
 
-  return NextResponse.json({ feePayment }, { status: 201 });
+  return NextResponse.json({ feePayment });
+}
+
+// DELETE /api/fee-payments/[id] -- remove a fee due entirely. Admin only.
+// For fixing accidental duplicates -- use PATCH to correct an amount.
+export async function DELETE(_request: Request, { params }: RouteParams) {
+  try {
+    await requireRole(["ADMIN"]);
+  } catch {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  }
+
+  const { id } = await params;
+  const existing = await db.feePayment.findUnique({ where: { id } });
+  if (!existing) {
+    return NextResponse.json({ error: "Fee payment not found" }, { status: 404 });
+  }
+
+  await db.feePayment.delete({ where: { id } });
+
+  return NextResponse.json({ success: true });
 }

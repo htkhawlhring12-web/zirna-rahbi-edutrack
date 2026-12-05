@@ -3,12 +3,10 @@ import { getCurrentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { CLASS_LABELS } from "@/lib/constants";
 import { AssignSubjectForm } from "@/components/forms/assign-subject-form";
-import { EditSubjectTeacher } from "@/components/forms/edit-subject-teacher";
 import { LinkParentForm } from "@/components/forms/link-parent-form";
 import { ReportCardsSection } from "@/components/forms/report-cards-section";
 import { StudentFeesSection } from "@/components/forms/student-fees-section";
 import { DeleteStudentButton } from "@/components/forms/delete-student-button";
-import { ToggleActiveButton } from "@/components/forms/toggle-active-button";
 
 export default async function StudentDetailPage({
   params,
@@ -40,6 +38,7 @@ export default async function StudentDetailPage({
     db.feePayment.findMany({
       where: { studentId: id },
       orderBy: { dueDate: "desc" },
+      include: { recordedByUser: true },
     }),
   ]);
 
@@ -61,17 +60,11 @@ export default async function StudentDetailPage({
             {student.schoolName ? ` · ${student.schoolName}` : ""}
           </p>
         </div>
-                <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2">
           {!student.isActive && (
             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500">
               Inactive
             </span>
-          )}
-          {user.role === "ADMIN" && (
-            <ToggleActiveButton
-              studentId={student.id}
-              isActive={student.isActive}
-            />
           )}
           {user.role === "ADMIN" && (
             <DeleteStudentButton
@@ -83,7 +76,6 @@ export default async function StudentDetailPage({
       </div>
 
       {/* Subjects */}
-            {/* Subjects */}
       <section className="mt-8">
         <h2 className="text-sm font-medium text-slate-700">Subjects</h2>
         <ul className="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
@@ -100,12 +92,6 @@ export default async function StudentDetailPage({
                   {ss.teacher ? ss.teacher.fullName : "No teacher assigned"}
                 </p>
               </div>
-              <EditSubjectTeacher
-                studentId={student.id}
-                studentSubjectId={ss.id}
-                currentTeacherId={ss.teacherId ?? ""}
-                staff={staff}
-              />
             </li>
           ))}
           {student.subjects.length === 0 && (
@@ -181,13 +167,18 @@ export default async function StudentDetailPage({
         <div className="mt-3">
           <StudentFeesSection
             studentId={student.id}
-            initialPayments={feePayments.map((p) => ({
+            studentName={student.fullName}
+            classLabel={CLASS_LABELS[student.classLevel]}
+            canManage={user.role === "ADMIN"}
+            payments={feePayments.map((p) => ({
               id: p.id,
               amountDue: Number(p.amountDue),
               amountPaid: Number(p.amountPaid),
               dueDate: p.dueDate.toISOString(),
               paidDate: p.paidDate ? p.paidDate.toISOString() : null,
               status: p.status,
+              paymentMethod: p.paymentMethod ?? null,
+              recordedByName: p.recordedByUser.fullName,
             }))}
           />
         </div>
