@@ -17,8 +17,8 @@ export async function GET() {
   });
 
   const rows = payments.map((p) => ({
-    studentName: p.student.fullName,
-    classLevel: CLASS_LABELS[p.student.classLevel] ?? p.student.classLevel,
+    studentName: p.student?.fullName ?? "Removed student",
+    classLevel: p.student ? (CLASS_LABELS[p.student.classLevel] ?? p.student.classLevel) : "-",
     amountDue: Number(p.amountDue),
     amountPaid: Number(p.amountPaid),
     dueDate: p.dueDate.toISOString().slice(0, 10),

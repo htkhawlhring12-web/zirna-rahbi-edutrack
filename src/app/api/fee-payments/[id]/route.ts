@@ -5,18 +5,21 @@ import { recordFeePaymentSchema } from "@/lib/validations/fee";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-// PATCH /api/fee-payments/[id] -- record a payment (full or partial)
-// against an existing due, and/or correct the amount due / due date.
-// amountPaid replaces the running total rather than adding to it, since
-// re-editing a mistaken entry should be possible without creating
-// duplicate partial-payment rows.
+// PATCH /api/fee-payments/[id] -- record a payment against an existing
+// due. amountPaid is the running TOTAL received so far (it replaces the
+// old value rather than adding to it).
+//
+// Admin: can also correct the amount due / due date, and can lower a
+// recorded payment. Assistant: can only record payments, and can only
+// increase the total -- so a recorded payment can't be quietly removed.
 export async function PATCH(request: Request, { params }: RouteParams) {
   let currentUser;
   try {
-    currentUser = await requireRole(["ADMIN"]);
+    currentUser = await requireRole(["ADMIN", "ASSISTANT"]);
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
   }
+  const isAdmin = currentUser.role === "ADMIN";
 
   const { id } = await params;
   const existing = await db.feePayment.findUnique({ where: { id } });
@@ -34,16 +37,36 @@ export async function PATCH(request: Request, { params }: RouteParams) {
   }
   const { amountPaid, paymentMethod, notes } = parsed.data;
 
-  // Optional corrections -- editing the due itself, not the payment.
+  if (!isAdmin && amountPaid < Number(existing.amountPaid)) {
+    return NextResponse.json(
+      {
+        error:
+          "Enter the total paid so far (including earlier payments). Only an admin can reduce a recorded payment.",
+      },
+      { status: 403 }
+    );
+  }
+
+  // Corrections to the due itself are admin-only.
   const amountDueRaw = body.amountDue;
   const dueDateRaw = body.dueDate;
   const amountDue =
-    amountDueRaw !== undefined && amountDueRaw !== null && amountDueRaw !== ""
+    isAdmin && amountDueRaw !== undefined && amountDueRaw !== null && amountDueRaw !== ""
       ? Number(amountDueRaw)
       : Number(existing.amountDue);
-  const dueDate = dueDateRaw ? new Date(dueDateRaw) : existing.dueDate;
+  const dueDate = isAdmin && dueDateRaw ? new Date(dueDateRaw) : existing.dueDate;
 
   const status = amountPaid >= amountDue ? "PAID" : amountPaid > 0 ? "PARTIAL" : "PENDING";
+
+  // Only move the paid date / "received by" when the payment amount
+  // actually changed, so editing a due date doesn't rewrite receipts.
+  const paymentChanged = amountPaid !== Number(existing.amountPaid);
+  const paidDate =
+    amountPaid > 0
+      ? paymentChanged
+        ? new Date()
+        : existing.paidDate ?? new Date()
+      : null;
 
   const feePayment = await db.feePayment.update({
     where: { id },
@@ -52,19 +75,18 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       dueDate,
       amountPaid,
       status,
-      paidDate: amountPaid > 0 ? new Date() : null,
-      paymentMethod: paymentMethod || null,
+      paidDate,
+      paymentMethod: paymentMethod || existing.paymentMethod,
       notes: notes || existing.notes,
-      recordedBy: currentUser.id,
+      ...(paymentChanged ? { recordedBy: currentUser.id } : {}),
     },
   });
 
   return NextResponse.json({ feePayment });
 }
 
-// DELETE /api/fee-payments/[id] -- remove a fee due entirely. For fixing
-// accidental duplicates -- use PATCH instead if you just need to correct
-// the amount or date on an existing due.
+// DELETE /api/fee-payments/[id] -- remove a fee due entirely. Admin only.
+// For fixing accidental duplicates -- use PATCH to correct an amount.
 export async function DELETE(_request: Request, { params }: RouteParams) {
   try {
     await requireRole(["ADMIN"]);

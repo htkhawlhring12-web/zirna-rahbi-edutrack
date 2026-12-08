@@ -229,7 +229,7 @@ export default async function FeesPage({
               >
                 <div>
                   <p className="text-sm font-medium text-slate-900">
-                    {p.student.fullName}
+                    {p.student?.fullName ?? "Removed student"}
                   </p>
                   <p className="text-xs text-slate-500">
                     ₹{Number(p.amountDue)} due {p.dueDate.toLocaleDateString("en-GB")}
